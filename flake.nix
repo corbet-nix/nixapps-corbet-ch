@@ -11,9 +11,15 @@
       url = "github:arnarg/nixidy";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    nixk3s = {
+      url = "github:julian-corbet/nixk3s-corbet-ch";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.nixidy.follows = "nixidy";
+    };
   };
 
-  outputs = { self, nixpkgs, nixidy }:
+  outputs = { self, nixpkgs, nixidy, nixk3s }:
     let
       lib = nixpkgs.lib;
       systems = [ "x86_64-linux" "aarch64-linux" ];
@@ -49,15 +55,8 @@
       # a self-contained flake a stranger can build standalone to see the
       # smallest real usage.
       #
-      # # ⚠ THIS CHECK IS CURRENTLY VACUOUS, AND SAYING SO IS THE POINT. The
-      # repository holds NO recipes: every one was handed to the repository that
-      # ASSIGNMENTS §2 names as its owner. So `allRecipes` is empty, the
-      # environment renders nothing but its own `apps` directory, and the build
-      # succeeds having compared nothing at all.
-      #
-      # That is a correct result and a worthless one, and the two are easy to
-      # confuse from a green tick. `recipe-count` states the number out loud and
-      # fails if the count and the render disagree.
+      # `recipe-count` states both sides out loud so a green render cannot hide a
+      # recipe that discovery skipped or an unexpected application directory.
       checks = forAllSystems (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
@@ -66,7 +65,11 @@
             categories;
           env = nixidy.lib.mkEnv {
             inherit pkgs;
-            modules = allRecipes ++ [ ./examples/all/values.nix ];
+            modules = [
+              nixk3s.nixidyModules.tenancy
+              nixk3s.nixidyModules.apps
+              nixk3s.nixidyModules.addressing
+            ] ++ allRecipes ++ [ ./examples/all/values.nix ];
           };
           count = lib.length allRecipes;
         in
@@ -74,24 +77,18 @@
           # Building the environment package forces the whole manifest tree.
           all-recipes-render = env.environmentPackage;
 
-          # The number, stated out loud, so a green tick cannot be mistaken for
-          # coverage the repository no longer has.
+          # Every discovered recipe must render at least one workload. A recipe
+          # may deliberately expand into several applications, as naming does.
           recipe-count = pkgs.runCommand "nixapps-recipe-count"
             { rendered = env.environmentPackage; } ''
             set -euo pipefail
             declared=${toString count}
             rendered=$(find -L "$rendered" -mindepth 1 -maxdepth 1 -type d ! -name apps | wc -l)
             echo "recipes declared: $declared"
-            echo "recipes rendered: $rendered"
-            if [ "$declared" -ne "$rendered" ]; then
-              echo "the repository declares $declared recipes and renders $rendered" >&2
+            echo "workloads rendered: $rendered"
+            if [ "$rendered" -lt "$declared" ]; then
+              echo "the repository declares $declared recipes but renders only $rendered workloads" >&2
               exit 1
-            fi
-            if [ "$declared" -eq 0 ]; then
-              echo
-              echo "NOTE: this repository holds no recipes, so the render check above compared"
-              echo "nothing. A green suite here means the shell is intact, never that a recipe"
-              echo "works. Every recipe now lives with the repository that owns its app."
             fi
             touch $out
           '';
