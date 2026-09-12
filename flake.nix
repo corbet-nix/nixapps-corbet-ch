@@ -153,6 +153,13 @@
                   test "$(yq -r '[.spec.template.spec.initContainers[0].env[] | select(.name == "NAMING_DATABASE_PASSWORD")] | length' "$deployment")" = 1
                   test "$(yq -r '[.spec.template.spec.initContainers[0].env[] | select(.name == "NAMING_CURSOR_SIGNING_SECRET" or .name == "NAMING_LOCAL_MODEL_KEY")] | length' "$deployment")" = 0
                 done
+                api="$rendered/naming-api/Deployment-naming-api.yaml"
+                model="$rendered/naming-model-worker/Deployment-naming-model-worker.yaml"
+                test "$(yq -r '[.spec.template.spec.volumes[]? | select(.name == "agent-homes")] | length' "$api")" = 0
+                test "$(yq -r '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "agent-homes") | .subPath' "$model")" = native-accounts
+                test "$(yq -r '.spec.template.spec.initContainers[1].name' "$model")" = prepare-native-homes
+                test "$(yq -r '[.spec.template.spec.initContainers[].env[]? | select(.name == "NAMING_ACCOUNT_QUEUE_KEY")] | length' "$model")" = 0
+                test "$(yq -r '.spec.template.spec.securityContext.seccompProfile.type' "$model")" = RuntimeDefault
                 touch $out
               '';
         }

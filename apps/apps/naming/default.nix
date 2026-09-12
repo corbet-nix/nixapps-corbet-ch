@@ -29,6 +29,11 @@ let
     NAMING_MODEL_CATALOG_JSON = builtins.toJSON cfg.modelCatalogue;
     NAMING_MODEL_PHASE_POLICY_JSON = builtins.toJSON cfg.modelPhasePolicy;
   };
+  accountsEnabled = cfg.agentAccounts != [ ];
+  accountEnv = { NAMING_AGENT_ACCOUNTS_JSON = builtins.toJSON cfg.agentAccounts; };
+  accountSecret = role: lib.optionalAttrs accountsEnabled {
+    account-queue = { secret = cfg.accountQueueSecretName; env.NAMING_ACCOUNT_QUEUE_KEY = "key"; containers = [ role ]; };
+  };
   commonEnv = env cfg.queueSettings;
   admissionEnv = env cfg.admissionSettings;
   timedDatabaseEnv = databaseEnv // env cfg.databaseSettings;
@@ -78,6 +83,9 @@ in
     databasePasswordKey = lib.mkOption { type = lib.types.str; default = "password"; };
     cursorSecretName = strOption "Secret containing the API cursor signing key.";
     cursorSecretKey = lib.mkOption { type = lib.types.str; default = "key"; };
+    agentAccounts = lib.mkOption { type = lib.types.listOf lib.types.attrs; default = [ ]; description = "Native account definitions; runtime paths are inside the image, never credential values."; };
+    accountQueueSecretName = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; description = "Secret containing the 32-byte hex key for temporary account-operation input."; };
+    agentStateClaimName = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; description = "Writable application claim; native homes use its dedicated native-accounts subdirectory."; };
     githubTokenSecretName = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
     githubTokenKey = lib.mkOption { type = lib.types.str; default = "token"; };
     webSlot = lib.mkOption { type = lib.types.ints.between 1 254; };
@@ -164,6 +172,7 @@ in
 
   config = lib.mkIf cfg.enable {
     applications.naming-api.assertions = [
+      { assertion = !accountsEnabled || (cfg.accountQueueSecretName != null && cfg.agentStateClaimName != null); message = "naming native accounts require a queue secret and persistent application claim."; }
       { assertion = cfg.admissionSettings.WORKER_MAX_PARTITIONS <= cfg.queueSettings.WORK_QUEUE_CAPACITY; message = "naming partitions must fit the work queue."; }
       { assertion = cfg.apiSettings.CHAT_CONTEXT_MESSAGES <= 100 && cfg.apiSettings.CHAT_CONTEXT_BYTES <= 800000; message = "naming chat history exceeds the runtime bound."; }
       { assertion = cfg.modelWorkerSettings.MODEL_WORKER_LEASE_SECONDS > 2 * cfg.modelWorkerSettings.MODEL_WORKER_HEARTBEAT_SECONDS; message = "naming model lease must exceed two heartbeat intervals."; }
@@ -195,12 +204,12 @@ in
         init = [ (migration "naming-api") ];
         exposure = "internal";
         ports.http.number = 8000;
-        env = timedDatabaseEnv // commonEnv // admissionEnv // catalogueEnv // env cfg.apiSettings // {
+        env = timedDatabaseEnv // commonEnv // admissionEnv // catalogueEnv // accountEnv // env cfg.apiSettings // {
           NAMING_HTTP_BIND = "0.0.0.0:8000";
           NAMING_HTTP_ALLOWED_HOSTS = lib.concatStringsSep "," cfg.allowedHosts;
           NAMING_HTTP_ALLOWED_ORIGINS = lib.concatStringsSep "," cfg.allowedOrigins;
         };
-        secrets = {
+        secrets = accountSecret "naming-api" // {
           database = databaseSecret "naming-api";
           cursor = { secret = cfg.cursorSecretName; env.NAMING_CURSOR_SIGNING_SECRET = cfg.cursorSecretKey; };
         };
@@ -219,8 +228,22 @@ in
         state.indexes = { claim = cfg.snapshotClaimName; mountPath = "/var/lib/naming/indexes"; readOnly = true; };
       };
       naming-model-worker = lib.recursiveUpdate (worker "naming-model-worker" "namer-model-worker") {
-        env = timedDatabaseEnv // commonEnv // catalogueEnv // env cfg.modelWorkerSettings;
-        secrets = { database = databaseSecret "naming-model-worker"; } // cfg.modelSecrets;
+        env = timedDatabaseEnv // commonEnv // catalogueEnv // accountEnv // env cfg.modelWorkerSettings;
+        secrets = { database = databaseSecret "naming-model-worker"; } // cfg.modelSecrets // accountSecret "naming-model-worker";
+        init = [ (migration "naming-model-worker") ] ++ lib.optional accountsEnabled {
+          name = "prepare-native-homes";
+          image = cfg.workerImage;
+          command = [ "/usr/bin/install" "-d" "-m" "0700" "/state/native-accounts/chatgpt" "/state/native-accounts/opencode-go" ];
+          security = builtins.removeAttrs security [ "runAsNonRoot" "seccomp" ];
+          resources = config.nixk3s.apps.naming-model-worker.resources;
+          mounts.agent-homes = [ { mountPath = "/state"; } ];
+        };
+        state = lib.optionalAttrs accountsEnabled {
+          agent-homes = {
+            claim = cfg.agentStateClaimName;
+            mounts = [ { mountPath = "/var/lib/naming/agents"; subPath = "native-accounts"; } ];
+          };
+        };
       };
       naming-indexer = lib.recursiveUpdate (worker "naming-indexer" "namer-snapshot-worker") {
         env = databaseEnv // env cfg.snapshotWorkerSettings // {

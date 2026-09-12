@@ -37,6 +37,12 @@
     webSlot = 161;
     apiSlot = 162;
     cursorSecretName = "example-naming-cursors";
+    accountQueueSecretName = "example-naming-accounts";
+    agentStateClaimName = "example-naming-indexes";
+    agentAccounts = [
+      { id = "chatgpt"; label = "ChatGPT"; kind = "chatgpt"; program = "/opt/namer/bin/codex"; home = "/var/lib/naming/agents/chatgpt"; }
+      { id = "opencode-go"; label = "OpenCode Go"; kind = "opencode_go"; program = "/opt/namer/bin/opencode"; home = "/var/lib/naming/agents/opencode-go"; }
+    ];
     allowedHosts = [ "naming.internal" ];
     allowedOrigins = [ "https://naming.internal" ];
     modelCatalogue = {
