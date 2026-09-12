@@ -139,7 +139,7 @@
                 test "$(yq -r '.metadata.labels."nixk3s.dev/exposure"' \
                   "$rendered/naming-api/Service-naming-api.yaml")" = internal
 
-                for role in naming-worker naming-indexer naming-verifier; do
+                for role in naming-worker naming-model-worker naming-indexer naming-verifier; do
                   deployment="$rendered/$role/Deployment-$role.yaml"
                   test -f "$deployment"
                   test ! -e "$rendered/$role/Service-$role.yaml"
@@ -147,6 +147,12 @@
                   test "$(yq -r '[.spec.template.spec.containers[].ports[]?] | length' "$deployment")" = 0
                 done
 
+                for role in naming-api naming-worker naming-model-worker naming-indexer naming-verifier; do
+                  deployment="$rendered/$role/Deployment-$role.yaml"
+                  test "$(yq -r '.spec.template.spec.initContainers[0].command[0]' "$deployment")" = /usr/local/bin/namer-migrate
+                  test "$(yq -r '[.spec.template.spec.initContainers[0].env[] | select(.name == "NAMING_DATABASE_PASSWORD")] | length' "$deployment")" = 1
+                  test "$(yq -r '[.spec.template.spec.initContainers[0].env[] | select(.name == "NAMING_CURSOR_SIGNING_SECRET" or .name == "NAMING_LOCAL_MODEL_KEY")] | length' "$deployment")" = 0
+                done
                 touch $out
               '';
         }

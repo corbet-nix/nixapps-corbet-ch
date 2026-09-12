@@ -1,179 +1,175 @@
-# naming — interactive name-space exploration with a private web front,
-# control API, and private queue consumers for searches, immutable snapshot
-# publication, and fresh verification. PostgreSQL is supplied by the deployment;
-# this recipe deliberately does not create a database server.
-#
-# This module declares application needs through nixk3s.apps. It renders no
-# Kubernetes resources itself. Addresses, paths, images, credentials, sizing,
-# and placement remain values supplied by the private deployment.
+# Private web front, Rust API and portless queue roles on an existing PostgreSQL.
+# The recipe owns commands and wiring; the caller supplies capacity, models and secrets.
 { config, lib, ... }:
 let
   cfg = config.nixapps.apps.naming;
+  strOption = description: lib.mkOption { type = lib.types.str; inherit description; };
+  # Exact environment names make the runtime contract visible without duplicating
+  # a second naming convention. Every numeric setting is explicit and positive.
+  settingsOption = names: lib.mkOption {
+    type = lib.types.submodule {
+      options = lib.genAttrs names (name: lib.mkOption {
+        type = lib.types.ints.positive;
+        description = "Value for NAMING_${name}.";
+      });
+    };
+    description = "Explicit resource and timing settings for this runtime role.";
+  };
+  env = settings: lib.mapAttrs' (name: value: lib.nameValuePair "NAMING_${name}" (toString value)) settings;
   databaseEnv = {
     NAMING_DATABASE_HOST = cfg.databaseHost;
-    NAMING_DATABASE_PORT = "5432";
+    NAMING_DATABASE_PORT = toString cfg.databasePort;
     NAMING_DATABASE_NAME = cfg.databaseName;
     NAMING_DATABASE_USER = cfg.databaseUser;
   };
-  databaseSecret = {
-    secret = cfg.databaseSecretName;
-    env.NAMING_DATABASE_PASSWORD = cfg.databasePasswordKey;
+  databaseSecret = role: { secret = cfg.databaseSecretName; env.NAMING_DATABASE_PASSWORD = cfg.databasePasswordKey; containers = [ role "migrate" ]; };
+  githubSecret = { secret = cfg.githubTokenSecretName; env.NAMING_GITHUB_TOKEN = cfg.githubTokenKey; };
+  registrySecrets = lib.optionalAttrs (cfg.githubTokenSecretName != null) { github = githubSecret; };
+  catalogueEnv = {
+    NAMING_MODEL_CATALOG_JSON = builtins.toJSON cfg.modelCatalogue;
+    NAMING_MODEL_PHASE_POLICY_JSON = builtins.toJSON cfg.modelPhasePolicy;
   };
-  llmSecret = {
-    secret = cfg.llmSecretName;
-    env.NAMING_LLM_API_KEY = cfg.llmApiKeyKey;
+  commonEnv = env cfg.queueSettings;
+  admissionEnv = env cfg.admissionSettings;
+  timedDatabaseEnv = databaseEnv // env cfg.databaseSettings;
+  security = {
+    runAsNonRoot = true;
+    seccomp = "RuntimeDefault";
+    allowPrivilegeEscalation = false;
+    readOnlyRootFilesystem = true;
+    capabilitiesDrop = [ "ALL" ];
   };
-  githubSecret = {
-    secret = cfg.githubTokenSecretName;
-    env.NAMING_GITHUB_TOKEN = cfg.githubTokenKey;
+  runtime = { emptyDir = true; mountPath = "/tmp"; };
+  # The image's dedicated migrator owns schema mutation. Its transaction-level
+  # advisory lock serializes simultaneous pod starts and checks every checksum.
+  migration = role: {
+    name = "migrate";
+    image = cfg.workerImage;
+    command = [ "/usr/local/bin/namer-migrate" ];
+    env = databaseEnv // env cfg.migrationSettings;
+    security = builtins.removeAttrs security [ "runAsNonRoot" "seccomp" ];
+    resources = config.nixk3s.apps.${role}.resources;
+    mounts.runtime = [ { mountPath = "/tmp"; } ];
+  };
+  worker = role: command: {
+    namespace = cfg.namespace;
+    origin = "nixapps";
+    identity = "naming-runtime";
+    image = cfg.workerImage;
+    command = [ "/usr/local/bin/${command}" ];
+    scaling = "scale-to-zero";
+    init = [ (migration role) ];
+    inherit security;
+    state.runtime = runtime;
   };
 in
 {
   options.nixapps.apps.naming = {
-    enable = lib.mkEnableOption "the naming application shell";
-
-    namespace = lib.mkOption {
-      type = lib.types.str;
-      description = "Kubernetes namespace for all naming workloads.";
+    enable = lib.mkEnableOption "the naming application";
+    namespace = strOption "Kubernetes namespace for every naming workload.";
+    webImage = strOption "Digest-pinned Svelte/nginx image.";
+    workerImage = strOption "Digest-pinned image containing the Rust API, migration and queue binaries.";
+    snapshotClaimName = strOption "Existing index claim; only the snapshot worker writes it.";
+    databaseHost = strOption "Host of the existing PostgreSQL service.";
+    databasePort = lib.mkOption { type = lib.types.port; default = 5432; };
+    databaseName = lib.mkOption { type = lib.types.str; default = "naming"; };
+    databaseUser = lib.mkOption { type = lib.types.str; default = "naming"; };
+    databaseSecretName = strOption "Existing Secret containing the PostgreSQL password.";
+    databasePasswordKey = lib.mkOption { type = lib.types.str; default = "password"; };
+    cursorSecretName = strOption "Secret containing the API cursor signing key.";
+    cursorSecretKey = lib.mkOption { type = lib.types.str; default = "key"; };
+    githubTokenSecretName = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
+    githubTokenKey = lib.mkOption { type = lib.types.str; default = "token"; };
+    webSlot = lib.mkOption { type = lib.types.ints.between 1 254; };
+    apiSlot = lib.mkOption { type = lib.types.ints.between 1 254; };
+    allowedHosts = lib.mkOption { type = lib.types.listOf lib.types.str; };
+    allowedOrigins = lib.mkOption { type = lib.types.listOf lib.types.str; };
+    modelCatalogue = lib.mkOption { type = lib.types.attrs; description = "Operator model catalogue, serialized identically for API and model worker."; };
+    modelPhasePolicy = lib.mkOption { type = lib.types.attrs; description = "Explicit deadline and token policy for every model phase."; };
+    modelSecrets = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.submodule {
+        options = {
+          secret = strOption "Existing application-scoped local serving-door Secret.";
+          env = lib.mkOption { type = lib.types.attrsOf lib.types.str; };
+        };
+      });
+      default = {};
+      description = "Only the model worker receives these local serving-door credentials.";
     };
-
-    webImage = lib.mkOption {
-      type = lib.types.str;
-      description = "Digest-pinned image for the Svelte web front.";
-    };
-
-    apiImage = lib.mkOption {
-      type = lib.types.str;
-      description = "Digest-pinned image for the FastAPI control plane.";
-    };
-
-    workerImage = lib.mkOption {
-      type = lib.types.str;
-      description = "Digest-pinned image shared by the private Rust queue roles.";
-    };
-
-    snapshotClaimName = lib.mkOption {
-      type = lib.types.str;
-      description = ''
-        Existing claim holding content-addressed registry indexes. The search worker mounts it
-        read-only; only the indexer publishes new immutable files.
-      '';
-    };
-
-    githubTokenSecretName = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = ''
-        Optional existing Secret containing a least-privilege GitHub token. When present, network
-        workers can observe private owner resources and the indexer can publish a complete,
-        authenticated owner-repository snapshot. Its presence also enables that snapshot schedule;
-        the API sees only the capability flag, never the token content.
-      '';
-    };
-
-    githubTokenKey = lib.mkOption {
-      type = lib.types.str;
-      default = "token";
-      description = "Key in githubTokenSecretName containing the GitHub token.";
-    };
-
-    databaseHost = lib.mkOption {
-      type = lib.types.str;
-      description = "DNS name of an existing PostgreSQL service.";
-    };
-
-    databaseSecretName = lib.mkOption {
-      type = lib.types.str;
-      description = "Existing Secret containing the PostgreSQL password.";
-    };
-
-    databasePasswordKey = lib.mkOption {
-      type = lib.types.str;
-      default = "password";
-      description = "Key in databaseSecretName containing the PostgreSQL password.";
-    };
-
-    databaseName = lib.mkOption {
-      type = lib.types.str;
-      default = "naming";
-      description = "PostgreSQL database name.";
-    };
-
-    databaseUser = lib.mkOption {
-      type = lib.types.str;
-      default = "naming";
-      description = "PostgreSQL role used by the API and worker.";
-    };
-
-    webSlot = lib.mkOption {
-      type = lib.types.ints.between 1 254;
-      description = "Address slot for the NetBird-facing web service.";
-    };
-
-    apiSlot = lib.mkOption {
-      type = lib.types.ints.between 1 254;
-      description = "Address slot for the internal API service.";
-    };
-
-    llmBaseUrl = lib.mkOption {
-      type = lib.types.str;
-      description = "Internal OpenAI-compatible endpoint used for local LLM enrichment.";
-    };
-
-    llmModel = lib.mkOption {
-      type = lib.types.str;
-      description = "Model ID exposed by the internal LLM serving door for structured planning.";
-    };
-
-    llmSecretName = lib.mkOption {
-      type = lib.types.str;
-      description = ''
-        Existing Secret containing an application-scoped LLM API key. Never point this at a
-        cluster-wide proxy master key.
-      '';
-    };
-
-    llmApiKeyKey = lib.mkOption {
-      type = lib.types.str;
-      default = "api-key";
-      description = "Key in llmSecretName containing the application-scoped LLM API key.";
-    };
-
-    llmTimeoutSeconds = lib.mkOption {
-      type = lib.types.ints.between 1 1800;
-      default = 180;
-      description = ''
-        End-to-end client deadline for the required planner. Keep it above measured cold-load plus
-        generation time, but bounded so one inference cannot hold the queue indefinitely. The
-        serving gateway must separately propagate cancellation or enforce its own shorter deadline;
-        this client timeout is not an inference reaper.
-      '';
-    };
-
-    maxNetworkChecks = lib.mkOption {
-      type = lib.types.ints.between 1 5000;
-      description = ''
-        Hard per-run ceiling for exact external registry requests after database and snapshot
-        resolution. Requests for one candidate may run concurrently, but this budget is global.
-      '';
-    };
-
-    runTimeoutSeconds = lib.mkOption {
-      type = lib.types.ints.between 60 7200;
-      default = 900;
-      description = ''
-        Deadline for one claimed background work item. Evidence collection and model judging are
-        separate durable work items, so a judging retry cannot consume the registry-check budget.
-      '';
-    };
-
-    maxActiveRuns = lib.mkOption {
-      type = lib.types.ints.between 1 1000;
-      description = "Maximum number of queued or running search-evidence jobs accepted by the control plane.";
-    };
+    databaseSettings = settingsOption [
+      "DB_STATEMENT_TIMEOUT_MS"
+      "DB_LOCK_TIMEOUT_MS"
+      "DB_IDLE_TIMEOUT_MS"
+    ];
+    queueSettings = settingsOption [
+      "MODEL_QUEUE_CAPACITY"
+      "WORK_QUEUE_CAPACITY"
+      "PARTITION_EXECUTION_TIMEOUT_SECONDS"
+    ];
+    admissionSettings = settingsOption [
+      "WORKER_MAX_CALIBRATION_PROBES"
+      "WORKER_MAX_EXACT_CARDINALITY"
+      "WORKER_MAX_PARTITIONS"
+      "WORKER_MAX_PARTITION_CANDIDATES"
+      "WORKER_MAX_RULE_EVALUATIONS_PER_PARTITION"
+      "WORKER_MAX_REGISTRY_CHECKS_PER_PARTITION"
+      "WORKER_MAX_REGISTRY_TARGETS"
+    ];
+    apiSettings = settingsOption [
+      "DATABASE_POOL_SIZE"
+      "CONTROL_HEARTBEAT_SECONDS"
+      "HEARTBEAT_STALE_SECONDS"
+      "FINAL_VERIFICATION_EXECUTION_TIMEOUT_SECONDS"
+      "CHAT_CONTEXT_MESSAGES"
+      "CHAT_CONTEXT_BYTES"
+      "MAX_SYNCHRONOUS_MODEL_WAITERS"
+    ];
+    modelWorkerSettings = settingsOption [
+      "MODEL_WORKER_POOL_SIZE"
+      "SEMANTIC_BATCH_CANDIDATES"
+      "SEMANTIC_BATCH_PAIRS"
+      "RANKING_EXECUTION_TIMEOUT_SECONDS"
+      "MODEL_WORKER_HEARTBEAT_SECONDS"
+      "MODEL_WORKER_POLL_MILLISECONDS"
+      "MODEL_WORKER_LEASE_SECONDS"
+      "MODEL_WORKER_RETRY_DELAY_SECONDS"
+      "MODEL_WORKER_PRIORITY_AGING_SECONDS"
+      "MODEL_WORKER_INTERACTIVE_BURST"
+      "MODEL_WORKER_MAX_ACTIVE_TOTAL"
+      "MODEL_WORKER_MAX_ATTEMPTS"
+    ];
+    contractWorkerSettings = settingsOption [
+      "WORKER_POLL_SECONDS"
+      "WORKER_LEASE_SECONDS"
+      "WORKER_MAX_ATTEMPTS"
+      "WORKER_MAX_PARTITION_WORKING_SET_BYTES"
+    ];
+    snapshotWorkerSettings = settingsOption [
+      "SNAPSHOT_WORKER_POLL_SECONDS"
+      "SNAPSHOT_WORKER_LEASE_SECONDS"
+      "SNAPSHOT_WORKER_MAX_ATTEMPTS"
+      "SNAPSHOT_WORKER_TIMEOUT_SECONDS"
+    ];
+    revalidationWorkerSettings = settingsOption [
+      "REGISTRY_REVALIDATION_WORKER_POLL_SECONDS"
+      "REGISTRY_REVALIDATION_WORKER_LEASE_SECONDS"
+      "REGISTRY_REVALIDATION_WORKER_MAX_ATTEMPTS"
+      "REGISTRY_REVALIDATION_WORKER_TIMEOUT_SECONDS"
+    ];
+    migrationSettings = settingsOption [
+      "MIGRATION_STATEMENT_TIMEOUT_MS"
+      "MIGRATION_LOCK_TIMEOUT_MS"
+    ];
   };
 
   config = lib.mkIf cfg.enable {
+    applications.naming-api.assertions = [
+      { assertion = cfg.admissionSettings.WORKER_MAX_PARTITIONS <= cfg.queueSettings.WORK_QUEUE_CAPACITY; message = "naming partitions must fit the work queue."; }
+      { assertion = cfg.apiSettings.CHAT_CONTEXT_MESSAGES <= 100 && cfg.apiSettings.CHAT_CONTEXT_BYTES <= 800000; message = "naming chat history exceeds the runtime bound."; }
+      { assertion = cfg.modelWorkerSettings.MODEL_WORKER_LEASE_SECONDS > 2 * cfg.modelWorkerSettings.MODEL_WORKER_HEARTBEAT_SECONDS; message = "naming model lease must exceed two heartbeat intervals."; }
+      { assertion = cfg.revalidationWorkerSettings.REGISTRY_REVALIDATION_WORKER_TIMEOUT_SECONDS > cfg.revalidationWorkerSettings.REGISTRY_REVALIDATION_WORKER_LEASE_SECONDS; message = "naming revalidation timeout must exceed its renewable lease."; }
+      { assertion = cfg.allowedHosts != [] && cfg.allowedOrigins != []; message = "naming requires explicit private HTTP hosts and origins."; }
+    ];
     nixk3s.apps = {
       naming = {
         namespace = cfg.namespace;
@@ -183,189 +179,63 @@ in
         slot = cfg.webSlot;
         image = cfg.webImage;
         exposure = "nb";
-        ports.http = {
-          number = 8080;
-          servicePort = 80;
-        };
-        env.NAMING_API_UPSTREAM = "http://naming-api.${cfg.namespace}.svc.cluster.local:8000";
-        probes.readiness = {
-          port = "http";
-          path = "/healthz";
-        };
-        probes.liveness = {
-          port = "http";
-          path = "/healthz";
-          periodSeconds = 30;
-        };
-        security = {
-          runAsNonRoot = true;
-          seccomp = "RuntimeDefault";
-          allowPrivilegeEscalation = false;
-          readOnlyRootFilesystem = true;
-          capabilitiesDrop = [ "ALL" ];
-        };
-        state.runtime = {
-          emptyDir = true;
-          mountPath = "/tmp";
-        };
+        ports.http = { number = 8080; servicePort = 80; };
+        probes.readiness = { port = "http"; path = "/healthz"; };
+        probes.liveness = { port = "http"; path = "/healthz"; periodSeconds = 30; };
+        inherit security;
+        state.runtime = runtime;
       };
-
       naming-api = {
         namespace = cfg.namespace;
         origin = "nixapps";
         identity = "naming-runtime";
         slot = cfg.apiSlot;
-        image = cfg.apiImage;
+        image = cfg.workerImage;
+        command = [ "/usr/local/bin/namer-api" ];
+        init = [ (migration "naming-api") ];
         exposure = "internal";
         ports.http.number = 8000;
-        env = databaseEnv // {
-          NAMING_MAINTENANCE_INTERVAL_SECONDS = "3600";
-          NAMING_GITHUB_INVENTORY_ENABLED = if cfg.githubTokenSecretName != null then "true" else "false";
-          NAMING_MAX_ACTIVE_RUNS = toString cfg.maxActiveRuns;
-          NAMING_LLM_BASE_URL = cfg.llmBaseUrl;
-          NAMING_LLM_MODEL = cfg.llmModel;
-          NAMING_LLM_TIMEOUT_SECONDS = toString cfg.llmTimeoutSeconds;
+        env = timedDatabaseEnv // commonEnv // admissionEnv // catalogueEnv // env cfg.apiSettings // {
+          NAMING_HTTP_BIND = "0.0.0.0:8000";
+          NAMING_HTTP_ALLOWED_HOSTS = lib.concatStringsSep "," cfg.allowedHosts;
+          NAMING_HTTP_ALLOWED_ORIGINS = lib.concatStringsSep "," cfg.allowedOrigins;
         };
         secrets = {
-          database = databaseSecret;
-          llm = llmSecret;
+          database = databaseSecret "naming-api";
+          cursor = { secret = cfg.cursorSecretName; env.NAMING_CURSOR_SIGNING_SECRET = cfg.cursorSecretKey; };
         };
-        probes.readiness = {
-          port = "http";
-          path = "/readyz";
-        };
-        probes.liveness = {
-          port = "http";
-          path = "/livez";
-          periodSeconds = 30;
-        };
-        security = {
-          runAsNonRoot = true;
-          seccomp = "RuntimeDefault";
-          allowPrivilegeEscalation = false;
-          readOnlyRootFilesystem = true;
-          capabilitiesDrop = [ "ALL" ];
-        };
-        state.runtime = {
-          emptyDir = true;
-          mountPath = "/tmp";
-        };
+        probes.readiness = { port = "http"; path = "/readyz"; };
+        probes.liveness = { port = "http"; path = "/livez"; periodSeconds = 30; };
+        inherit security;
+        state.runtime = runtime;
       };
-
-      naming-worker = {
-        namespace = cfg.namespace;
-        origin = "nixapps";
-        identity = "naming-runtime";
-        image = cfg.workerImage;
-        scaling = "scale-to-zero";
-        env = databaseEnv // {
-          NAMING_LLM_BASE_URL = cfg.llmBaseUrl;
-          NAMING_LLM_MODEL = cfg.llmModel;
-          NAMING_LLM_TIMEOUT_SECONDS = toString cfg.llmTimeoutSeconds;
-          NAMING_WORKER_POLL_SECONDS = "10";
-          NAMING_WORKER_LEASE_SECONDS = "300";
-          NAMING_WORKER_MAX_ATTEMPTS = "3";
-          NAMING_MAX_NETWORK_CHECKS = toString cfg.maxNetworkChecks;
-          NAMING_RUN_TIMEOUT_SECONDS = toString cfg.runTimeoutSeconds;
+      naming-worker = lib.recursiveUpdate (worker "naming-worker" "namer-contract-worker") {
+        env = databaseEnv // admissionEnv // env cfg.contractWorkerSettings // {
+          NAMING_WORK_QUEUE_CAPACITY = toString cfg.queueSettings.WORK_QUEUE_CAPACITY;
+          NAMING_WORKER_MAX_ACTIVE_TOTAL = "1"; # v1 provider admission is process-local.
           NAMING_SNAPSHOT_ROOT = "/var/lib/naming/indexes";
         };
-        secrets = {
-          database = databaseSecret;
-          llm = llmSecret;
-        }
-        // lib.optionalAttrs (cfg.githubTokenSecretName != null) {
-          github = githubSecret;
-        };
-        security = {
-          runAsNonRoot = true;
-          seccomp = "RuntimeDefault";
-          allowPrivilegeEscalation = false;
-          readOnlyRootFilesystem = true;
-          capabilitiesDrop = [ "ALL" ];
-        };
-        state = {
-          indexes = {
-            claim = cfg.snapshotClaimName;
-            mountPath = "/var/lib/naming/indexes";
-            readOnly = true;
-          };
-          runtime = {
-            emptyDir = true;
-            mountPath = "/tmp";
-          };
-        };
+        secrets = { database = databaseSecret "naming-worker"; } // registrySecrets;
+        state.indexes = { claim = cfg.snapshotClaimName; mountPath = "/var/lib/naming/indexes"; readOnly = true; };
       };
-
-      naming-indexer = {
-        namespace = cfg.namespace;
-        origin = "nixapps";
-        identity = "naming-runtime";
-        image = cfg.workerImage;
-        command = [ "/usr/local/bin/index-worker" ];
-        scaling = "scale-to-zero";
-        env = databaseEnv // {
-          NAMING_INDEXER_POLL_SECONDS = "10";
-          NAMING_INDEXER_LEASE_SECONDS = "300";
-          NAMING_INDEXER_MAX_ATTEMPTS = "3";
-          NAMING_INDEXER_TIMEOUT_SECONDS = "3600";
+      naming-model-worker = lib.recursiveUpdate (worker "naming-model-worker" "namer-model-worker") {
+        env = timedDatabaseEnv // commonEnv // catalogueEnv // env cfg.modelWorkerSettings;
+        secrets = { database = databaseSecret "naming-model-worker"; } // cfg.modelSecrets;
+      };
+      naming-indexer = lib.recursiveUpdate (worker "naming-indexer" "namer-snapshot-worker") {
+        env = databaseEnv // env cfg.snapshotWorkerSettings // {
           NAMING_SNAPSHOT_ROOT = "/var/lib/naming/indexes";
+          NAMING_FEEDCTL = "/usr/local/bin/feedctl";
+          NAMING_SNAPSHOTCTL = "/usr/local/bin/snapshotctl";
+          NAMING_SNAPSHOT_WORKER_ONCE = "false";
           TMPDIR = "/tmp";
         };
-        secrets = {
-          database = databaseSecret;
-        }
-        // lib.optionalAttrs (cfg.githubTokenSecretName != null) {
-          github = githubSecret;
-        };
-        security = {
-          runAsNonRoot = true;
-          seccomp = "RuntimeDefault";
-          allowPrivilegeEscalation = false;
-          readOnlyRootFilesystem = true;
-          capabilitiesDrop = [ "ALL" ];
-        };
-        state = {
-          indexes = {
-            claim = cfg.snapshotClaimName;
-            mountPath = "/var/lib/naming/indexes";
-          };
-          runtime = {
-            emptyDir = true;
-            mountPath = "/tmp";
-          };
-        };
+        secrets = { database = databaseSecret "naming-indexer"; } // registrySecrets;
+        state.indexes = { claim = cfg.snapshotClaimName; mountPath = "/var/lib/naming/indexes"; };
       };
-
-      naming-verifier = {
-        namespace = cfg.namespace;
-        origin = "nixapps";
-        identity = "naming-runtime";
-        image = cfg.workerImage;
-        command = [ "/usr/local/bin/verification-worker" ];
-        scaling = "scale-to-zero";
-        env = databaseEnv // {
-          NAMING_VERIFIER_POLL_SECONDS = "5";
-          NAMING_VERIFIER_LEASE_SECONDS = "60";
-          NAMING_VERIFIER_MAX_ATTEMPTS = "4";
-          NAMING_VERIFIER_TIMEOUT_SECONDS = "90";
-        };
-        secrets = {
-          database = databaseSecret;
-        }
-        // lib.optionalAttrs (cfg.githubTokenSecretName != null) {
-          github = githubSecret;
-        };
-        security = {
-          runAsNonRoot = true;
-          seccomp = "RuntimeDefault";
-          allowPrivilegeEscalation = false;
-          readOnlyRootFilesystem = true;
-          capabilitiesDrop = [ "ALL" ];
-        };
-        state.runtime = {
-          emptyDir = true;
-          mountPath = "/tmp";
-        };
+      naming-verifier = lib.recursiveUpdate (worker "naming-verifier" "namer-registry-revalidation-worker") {
+        env = databaseEnv // env cfg.revalidationWorkerSettings // { NAMING_REGISTRY_REVALIDATION_WORKER_ONCE = "false"; };
+        secrets = { database = databaseSecret "naming-verifier"; } // registrySecrets;
       };
     };
   };
