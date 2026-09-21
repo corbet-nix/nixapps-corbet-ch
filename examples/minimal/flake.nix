@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 {
   description = "nixapps minimal example — renders the reference recipe through nixidy, unmodified, using only generic placeholder values";
 
@@ -19,7 +20,7 @@
     };
 
     nixk3s = {
-      url = "github:julian-corbet/nixk3s-corbet-ch";
+      url = "github:corbet-nix/nixk3s-corbet-ch";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.nixidy.follows = "nixidy";
     };

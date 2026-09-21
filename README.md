@@ -123,16 +123,17 @@ deployment claim made by that consumer.
 
 ## Related projects
 
-- [nixk3s](https://github.com/julian-corbet/nixk3s-corbet-ch) — the cluster
+- [nixk3s](https://github.com/corbet-nix/nixk3s-corbet-ch) — the cluster
   spine these recipes deploy onto. It holds the mechanism and knows nothing about
   what kind of apps you run.
-- [nixgpu](https://github.com/julian-corbet/nixgpu-corbet-ch) — the GPU arbiter.
+- [nixgpu](https://github.com/corbet-nix/nixgpu-corbet-ch) — the GPU arbiter.
   It decides who gets a scarce card and in what order; it never uses one. The two
   recipes here that hold a card declare its contract and implement none of it.
-- [nixllm](https://github.com/julian-corbet/nixllm-corbet-ch) — the shared LLM
+- [nixllm](https://github.com/corbet-nix/nixllm-corbet-ch) — the shared LLM
   serving lane. It started in this repository and graduated once it developed a
   mechanism worth having independently of the app.
 
-## License
 
-[MIT License](LICENSE) &copy; 2026 Julian Corbet
+## Licence
+
+Outbound licence is `MIT OR Apache-2.0`. See `LICENSE-MIT` and `LICENSE-APACHE`; every source file carries `SPDX-License-Identifier: MIT OR Apache-2.0`.

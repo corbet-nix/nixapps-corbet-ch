@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # Private web front, Rust API and portless queue roles on an existing PostgreSQL.
 # The recipe owns commands and wiring; the caller supplies capacity, models and secrets.
 { config, lib, ... }:
