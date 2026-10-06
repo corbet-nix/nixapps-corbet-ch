@@ -42,31 +42,86 @@
     allowedOrigins = [ "https://naming.internal" ];
     modelCatalogue = {
       schema_version = 1;
-      models = [ {
-        id = "local";
-        provider_id = "local";
-        adapter_kind = "openai_compatible";
-        model_name = "example-chat-model";
-        endpoint = "http://llm.example-naming.svc.cluster.local:4000/v1";
-        credential_env = "NAMING_LOCAL_MODEL_KEY";
-        capabilities.structured_output = true;
-        max_concurrency = 1;
-        allowed_phases = [ "ordinary_chat" "contract_compile" "calibration_semantic" "semantic_gate" "semantic_ranking" "supervisor_training" "supervisor_hidden_validation" "final_advice" ];
-        default_phases = [ "ordinary_chat" "contract_compile" "calibration_semantic" "semantic_gate" "semantic_ranking" "supervisor_training" "supervisor_hidden_validation" "final_advice" ];
-      } ];
+      models = [
+        {
+          id = "local";
+          provider_id = "local";
+          adapter_kind = "openai_compatible";
+          model_name = "example-chat-model";
+          endpoint = "http://llm.example-naming.svc.cluster.local:4000/v1";
+          credential_env = "NAMING_LOCAL_MODEL_KEY";
+          capabilities.structured_output = true;
+          max_concurrency = 1;
+          allowed_phases = [
+            "ordinary_chat"
+            "contract_compile"
+            "calibration_semantic"
+            "semantic_gate"
+            "semantic_ranking"
+            "supervisor_training"
+            "supervisor_hidden_validation"
+            "final_advice"
+          ];
+          default_phases = [
+            "ordinary_chat"
+            "contract_compile"
+            "calibration_semantic"
+            "semantic_gate"
+            "semantic_ranking"
+            "supervisor_training"
+            "supervisor_hidden_validation"
+            "final_advice"
+          ];
+        }
+      ];
     };
-    modelSecrets.local = { secret = "example-naming-llm"; env.NAMING_LOCAL_MODEL_KEY = "api-key"; };
+    modelSecrets.local = {
+      secret = "example-naming-llm";
+      env.NAMING_LOCAL_MODEL_KEY = "api-key";
+    };
     modelPhasePolicy = {
       schema_version = 1;
       phases = {
-        ordinary_chat = { deadline_milliseconds = 180000; synchronous_wait_milliseconds = 5000; max_output_tokens = 8192; };
-        contract_compile = { deadline_milliseconds = 180000; synchronous_wait_milliseconds = 5000; max_output_tokens = 8192; };
-        calibration_semantic = { deadline_milliseconds = 180000; synchronous_wait_milliseconds = 5000; max_output_tokens = 8192; };
-        semantic_gate = { deadline_milliseconds = 180000; synchronous_wait_milliseconds = 5000; max_output_tokens = 8192; };
-        semantic_ranking = { deadline_milliseconds = 180000; synchronous_wait_milliseconds = 5000; max_output_tokens = 8192; };
-        supervisor_training = { deadline_milliseconds = 180000; synchronous_wait_milliseconds = 5000; max_output_tokens = 8192; };
-        supervisor_hidden_validation = { deadline_milliseconds = 180000; synchronous_wait_milliseconds = 5000; max_output_tokens = 8192; };
-        final_advice = { deadline_milliseconds = 180000; synchronous_wait_milliseconds = 5000; max_output_tokens = 8192; };
+        ordinary_chat = {
+          deadline_milliseconds = 180000;
+          synchronous_wait_milliseconds = 5000;
+          max_output_tokens = 8192;
+        };
+        contract_compile = {
+          deadline_milliseconds = 180000;
+          synchronous_wait_milliseconds = 5000;
+          max_output_tokens = 8192;
+        };
+        calibration_semantic = {
+          deadline_milliseconds = 180000;
+          synchronous_wait_milliseconds = 5000;
+          max_output_tokens = 8192;
+        };
+        semantic_gate = {
+          deadline_milliseconds = 180000;
+          synchronous_wait_milliseconds = 5000;
+          max_output_tokens = 8192;
+        };
+        semantic_ranking = {
+          deadline_milliseconds = 180000;
+          synchronous_wait_milliseconds = 5000;
+          max_output_tokens = 8192;
+        };
+        supervisor_training = {
+          deadline_milliseconds = 180000;
+          synchronous_wait_milliseconds = 5000;
+          max_output_tokens = 8192;
+        };
+        supervisor_hidden_validation = {
+          deadline_milliseconds = 180000;
+          synchronous_wait_milliseconds = 5000;
+          max_output_tokens = 8192;
+        };
+        final_advice = {
+          deadline_milliseconds = 180000;
+          synchronous_wait_milliseconds = 5000;
+          max_output_tokens = 8192;
+        };
       };
     };
     databaseSettings = {

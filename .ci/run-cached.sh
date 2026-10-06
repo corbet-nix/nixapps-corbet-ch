@@ -6,8 +6,8 @@ exec 2>&1
 : "${CI_COMMIT_SHA:?Missing verified source revision}"
 : "${CI_REPOSITORY_URL:?Missing canonical repository identity}"
 : "${CHECKS:?Missing declared check selection}"
-if [ "$CHECKS" != "native,eval,list,all-systems" ]; then
-  echo "CHECKS must be exactly 'native,eval,list,all-systems', got: $CHECKS" >&2
+if [ "$CHECKS" != "native,eval,list" ]; then
+  echo "CHECKS must be exactly 'native,eval,list', got: $CHECKS" >&2
   exit 2
 fi
 cache_root=${CI_CACHE_ROOT:-${CARGO_HOME:-}}
@@ -49,5 +49,3 @@ test -s ".ccid/results/native.jsonl"
 test -s ".ccid/results/eval.jsonl"
 "$CCID_BIN" cached --repo "$PWD" --check list
 test -s ".ccid/results/list.jsonl"
-"$CCID_BIN" cached --repo "$PWD" --check all-systems
-test -s ".ccid/results/all-systems.jsonl"

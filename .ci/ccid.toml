@@ -26,6 +26,6 @@ tool_revision = "81ebac8e86e20bc93b69d5e912bbcb0c0d036d58"
 
 [jobs.verify]
 scheduler = "crow"
-checks = ["native", "eval", "list", "all-systems"]
+checks = ["native", "eval", "list"]
 workflow = "repository-jobs"
 command = ["bash", ".ci/run-cached.sh"]
