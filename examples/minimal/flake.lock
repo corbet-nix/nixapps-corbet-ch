@@ -91,7 +91,7 @@
         "narHash": "sha256-NW4dAR9b+XhBJBz5d+0jIgWepDO7FP2N+PUey67SK3I=",
         "owner": "corbet-nix",
         "repo": "nixk3s-corbet-ch",
-        "rev": "5027e22ab434212f9a117d009ebedac523eda28b",
+        "rev": "777578469312537c78eba8c1bb197bf4ff4fca7d",
         "type": "github"
       },
       "original": {
