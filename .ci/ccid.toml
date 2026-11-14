@@ -29,4 +29,3 @@ runs_on = "linux"
 checks = ["native", "eval", "list"]
 workflow = "ci"
 command = ["bash", ".ci/run-cached.sh"]
-events = ["manual"]
