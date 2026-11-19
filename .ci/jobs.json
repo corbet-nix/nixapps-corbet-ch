@@ -4,6 +4,18 @@
   "tool_revision": "",
   "manifest_sha256": "9526d2defe2eb3dd403038e3f757a8fb4b1748ecad304ed3826df911be395248",
   "jobs": {
+    "portable-paths": {
+      "job": "portable-paths",
+      "scheduler": "forgejo",
+      "checks": [
+        "portable-paths"
+      ],
+      "workflow": "portable-paths",
+      "command": [
+        "ccid:run-declared-checks"
+      ],
+      "runs_on": "linux"
+    },
     "verify": {
       "job": "verify",
       "scheduler": "forgejo",
