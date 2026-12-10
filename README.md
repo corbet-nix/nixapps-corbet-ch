@@ -117,8 +117,8 @@ Both directions are checked: the render passes, and removing a required value
 fails by name. `examples/minimal` is the same mechanism narrowed to one recipe,
 as a flake you can build standalone.
 
-`apps.naming` is adopted in the production cluster through the private infra
-consumer. The check remains a render proof; live verification is still a separate
+`apps.naming` is adopted in a production cluster through a separate
+consumer repository. The check remains a render proof; live verification is still a separate
 deployment claim made by that consumer.
 
 ## Related projects
